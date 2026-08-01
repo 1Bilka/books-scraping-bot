@@ -1,0 +1,10 @@
+certifi>=2024.2.2
+curl_cffi>=0.7.0
+python-dotenv>=1.0.0
+selectolax>=0.3.21
+seleniumbase>=4.30.0
+PyYAML>=6.0.1
+openrouter>=1.1.8
+# Upper bound because the image is rebuilt on the server: this one runs a daemon,
+# and PTB has broken across majors before (v20 was an async rewrite).
+python-telegram-bot>=21,<23

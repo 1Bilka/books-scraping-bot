@@ -1,0 +1,34 @@
+services:
+  bot:
+    build: .
+    image: books-scraping-bot
+    # Override the command for a one-shot:
+    # lookup: `docker compose run --rm bot lookup ...
+    command: ["telegram"]
+    restart: unless-stopped
+    init: true
+    # Room for the book in flight to finish before SIGKILL.
+    stop_grace_period: 120s
+    # Chromium crashes on the default 64 MB /dev/shm.
+    shm_size: "1gb"
+    volumes:
+      # edit site configs without rebuilding the image.
+      - ./config:/app/config:ro
+      # browser profiles, throttle state, results and screenshots
+      - ./data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      LOG_LEVEL: "${LOG_LEVEL:-}"
+      PROXY_URL: "${PROXY_URL:-}"
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+      ANNOTATION_MODEL: "${ANNOTATION_MODEL:-}"
+      RESEARCH_MODEL: "${RESEARCH_MODEL:-}"
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+      TELEGRAM_ALLOWED_IDS: "${TELEGRAM_ALLOWED_IDS:-}"
+      TELEGRAM_MAX_BATCH: "${TELEGRAM_MAX_BATCH:-}"
+      TELEGRAM_DEFAULT_ANNOTATE: "${TELEGRAM_DEFAULT_ANNOTATE:-}"
+      TELEGRAM_DEFAULT_RESEARCH: "${TELEGRAM_DEFAULT_RESEARCH:-}"

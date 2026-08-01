@@ -1,0 +1,140 @@
+# Yakaboo (yakaboo.ua) -- Ukrainian bookstore, behind Cloudflare.
+#
+# Plain curl gets blocked from Cloudflare (even for robots.txt) while curl_cffi
+# impersonating Chrome gets a 200 with ~1.5 MB of fully server-rendered
+# HTML. The block is TLS/JA3 fingerprinting, not JavaScript, so tier 1 clears it
+# and no browser is needed. The browser tier below is kept purely as a fallback
+# for when Cloudflare escalates to a managed challenge.
+#
+# robots.txt (fetched via impersonation) disallows only /app/, /admin/, /var/ and
+# similar infrastructure paths. /ua/search is not restricted.
+#
+# Search results are server-rendered, so the URL-query form works and the bot can
+# skip typing into the search box entirely. The browser tier still types, because
+# if Cloudflare ever does challenge, a direct deep link looks far more robotic
+# than arriving via the site's own search.
+#
+# Verified live against: "Книга Гаррі Поттер і філософський камінь".
+
+name: yakaboo
+base_url: https://www.yakaboo.ua
+
+# The author is deliberately NOT in the query. Yakaboo's search gets less
+# forgiving as the query grows, and a longer one can return nothing at all:
+# "Король гніву" finds 509 products and "Ана Хван" finds 769, but
+# "Король гніву Ана Хван" finds zero - even though that is the book's own title
+# and its own author as the site itself spells them. The author is worth more as
+# a scoring signal than as a search term, so it moves to `select: best` below.
+http:
+  url: "https://www.yakaboo.ua/ua/search?q={book}"
+  impersonate: chrome
+  headers:
+    Accept-Language: "uk-UA,uk;q=0.9,en;q=0.8"
+
+browser:
+  start_url: https://www.yakaboo.ua/
+  # Cloudflare's interstitial needs a moment before the webdriver reattaches.
+  reconnect_time: 6
+  solve_captcha: true
+  steps:
+    - {action: wait_for, selector: "input[type=search], input[name=q]"}
+    # Title only, for the same reason as the http tier's url above.
+    - {action: type_human, selector: "input[type=search], input[name=q]", value: "{book}"}
+    - {action: press, key: RETURN}
+    - action: wait_for_any
+      selectors:
+        - "div.category-card"
+        - "span.category__amount"
+
+# A real result card. Cloudflare's block page contains none of these, so its
+# absence is what tells the harness to escalate.
+success_marker: "div.category-card"
+
+# Yakaboo has no dedicated empty state - it renders a result count that reads
+# "0 товарів" on a miss and "N товарів" on a hit, so the same selector covers
+# both and presence alone proves nothing. Hence the exact-text form. It must be
+# exact rather than a substring: "0 товарів" is a substring of "10 товарів".
+empty_marker:
+  selector: "span.category__amount"
+  text: "0 товарів"
+
+results:
+  item: "div.category-card"
+  fields:
+    # Note: the parent .ui-card-author holds the author TWICE (.creator-label and
+    # .creators-label), so selecting it would yield "Джоан РолінґДжоан Ролінґ".
+    # Always target .creator-label specifically.
+    main_book_name:  {selector: "a.ui-card-title"}
+    avtor_staryy: {selector: ".ui-card-author .creator-label"}
+    url:    {selector: "a.ui-card-title", attr: href, absolute: true}
+    # price:  {selector: ".product-price", optional: true}
+    # rating: {selector: ".ui-users-stars_category .ui-users-reviews__text", optional: true}
+    # reviews: {selector: ".review-count", optional: true}
+
+# ---------------------------------------------------------------------------
+# The product page, fetched for the matched result only, through the same tiers,
+# throttle and robots check as the search. Everything below exists solely on this
+# page - none of it appears on a search card, which is why it costs a second
+# request. Enrichment, never a precondition: a blocked or malformed product page
+# degrades to the search-card record.
+#
+# The page ships mobile AND desktop variants of some blocks, so h1#product-title
+# and .base-product__author each match twice with identical text; css_first is
+# what makes that harmless. .category-options (1 node) and div.char (N rows) are
+# NOT duplicated, so the multi-value and label fields are safe.
+# ---------------------------------------------------------------------------
+detail:
+  # div.category-card never appears here, so the search marker would read every
+  # successful detail fetch as a block. This page needs its own.
+  success_marker: "h1#product-title"
+
+  # The characteristics table is N structurally identical rows, most of them
+  # style="display:none" (still in the HTML, so parsing is unaffected),
+  # distinguished only by their visible caption. Addressing rows by label rather
+  # than position survives the site adding or reordering them.
+  labels:
+    item:  "div.char"
+    label: ".char__title"
+    value: ".char__value"
+
+  fields:
+    # The h1 also holds a bare "Книга" span; .product-title-name is the title
+    # alone, and matches what the search card reports.
+    main_book_name: {selector: "h1#product-title .product-title-name"}
+    avtor_staryy: {selector: ".base-product__author"}
+    cover:       {selector: "meta[property='og:image']", attr: content}
+    # .product-description also contains the "Опис книги" heading;
+    # #product-description is the annotation body on its own.
+    annotation:  {selector: "#product-description"}
+    # Some can legitimately appear twice as two different categories,
+    # so this must not be de-duplicated.
+    category:    {selector: ".category-options a.type-category", many: true}
+    # Not every book is part of a series or reports a page count.
+    pages:       {label: "Кількість сторінок", optional: true}
+    # series:      {label: "Серія книг", optional: true}
+
+# Which declared field plays which part in the code, so scoring and the detail
+# follow need no knowledge of Yakaboo's field names. These happen to be the CSV
+# column names too; a site that calls its title something else says so here.
+roles:
+  title: main_book_name
+  author: avtor_staryy
+  url: url
+  annotation: annotation
+
+# Scored rather than trusting the site's own top row: the query no longer carries
+# the author, and the first result is often the wrong book - "Дюна" ranks
+# "Месія Дюни. Книга 2" top, "1984" a three-book Orwell box set.
+#
+# Equal scores keep the earliest record, so the site's ranking still breaks ties
+# between near-identical editions (paperback / boxed set); a later row wins only
+# on a strictly higher score. A book that clears nothing comes back as no match
+# rather than as a different book.
+select: best
+
+throttle:
+  min_interval_seconds: 5
+  jitter: 0.5
+
+respect_robots: true
+wait_timeout: 20
